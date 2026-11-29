@@ -61,6 +61,19 @@ def validate_mount(device, target):
         raise RuntimeError("Source mount does not meet read-only requirements")
 
 
+def prepare_mount_root():
+    ROOT.mkdir(mode=0o755, exist_ok=True)
+    fd = os.open(ROOT, DIRECTORY)
+    try:
+        if os.fstat(fd).st_uid != 0:
+            raise ValueError("Mount root must be owned by root")
+        # The service's UMask=0077 also reaches the helper: mkdir's mode alone
+        # becomes 0700. Repair this parent only, never mounted source contents.
+        os.fchmod(fd, 0o755)
+    finally:
+        os.close(fd)
+
+
 def perform(action, token=None, request=None):
     devices = scan()
     if action == "list":
@@ -74,7 +87,7 @@ def perform(action, token=None, request=None):
     s = os.stat(node, follow_symlinks=False)
     if not stat.S_ISBLK(s.st_mode) or f"{os.major(s.st_rdev)}:{os.minor(s.st_rdev)}" != device["major"]:
         raise ValueError("Block device identity changed")
-    ROOT.mkdir(mode=0o755, exist_ok=True)
+    prepare_mount_root()
     target = ROOT / token.replace(":", "-")
     if target.is_symlink():
         raise ValueError("Invalid mount directory")

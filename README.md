@@ -33,7 +33,7 @@ New imports place files directly under the chosen folder in paths such as `Video
 
 ## Transfer behavior
 
-Disk sources mount read-only with `nosuid,nodev,noexec`. ext3/ext4 also use `noload` to prevent journal replay. The app refuses disks already mounted outside its managed area, including a USB boot disk. Drive selection includes a filesystem/serial fingerprint to reject a swapped device when its identity changes.
+Disk sources mount read-only with `nosuid,nodev,noexec`. ext3/ext4 also use `noload` to prevent journal replay. The helper creates or repairs its root-owned `/run/pi-nas-drop-drives` parent to mode 0755 so the service account can reach managed mounts despite the service's private creation mask. It refuses a symlink or non-root-owned parent and does not change source-file permissions. FAT/exFAT/NTFS mounts retain their pidrop ownership and private umask. The app refuses disks already mounted outside its managed area, including a USB boot disk. Drive selection includes a filesystem/serial fingerprint to reject a swapped device when its identity changes.
 
 Camera sources use libgphoto2 read operations under the unprivileged service account. They are not mounted as filesystems. Each operation revalidates the USB address and device fingerprint, including its sysfs connection identity. The worker lists metadata and streams original file objects; the explicit verified-delete flow can also delete individual originals. It never requests previews, captures images, or uploads objects. Camera bytes pass through a pipe into the same exclusive NAS destination and SHA-256 read-back checks used for USB disks. Native driver allocations are capped at 384 MiB per worker; drivers that require buffering a larger complete object fail instead of staging it on the Pi. A camera must remain powered, idle, and connected for the copy. Device-reported metadata cannot detect every concurrent camera-side change.
 
@@ -168,4 +168,4 @@ Additional tests cover flat date grouping, real MP4 timestamps, timezone boundar
 - [python-gphoto2 bindings and file APIs](https://github.com/jim-easterbrook/python-gphoto2)
 - [GoPro USB connection troubleshooting](https://community.gopro.com/s/article/Camera-is-not-Recognized-when-Plugged-into-a-Computer-USB-Port?language=en_US)
 
-Version: 0.6.6
+Version: 0.6.7
