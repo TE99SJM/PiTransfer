@@ -230,7 +230,7 @@ function renderCleanup(row,j,label) {
   if(c.previous_deleted_files) panel.append(node('p',`${c.previous_deleted_files} originals deleted in earlier attempts.`));
   if(c.missing_files) {
     const missing=node('details',undefined,'cleanup-missing');
-    missing.append(node('summary',`${c.missing_files} already absent from camera — not counted as deleted`));
+    missing.append(node('summary',`${c.missing_files} already absent from source — not counted as deleted`));
     missing.append(node('p','Their NAS backups match the saved checksums. The app cannot determine when or how the originals disappeared.'));
     for(const path of c.missing_paths||[]) missing.append(node('p',path,'path'));
     if(c.missing_files>(c.missing_paths||[]).length) missing.append(node('p','Showing the first 50 filenames.'));

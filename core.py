@@ -23,6 +23,13 @@ RETRYABLE = {"failed", "cancelled", "interrupted"}
 ESTIMATING = {"queued", "counting"}
 
 
+class DriveItemMissing(RuntimeError):
+    """The helper confirmed an absent file on the validated managed mount."""
+    def __init__(self,path):
+        super().__init__('Original is already absent: '+path)
+        self.path=path
+
+
 def parts(path):
     if not isinstance(path, str) or len(path) > 4096 or "\x00" in path:
         raise ValueError("Invalid path")
@@ -138,7 +145,7 @@ class Hardware:
         request={k:entry[k] for k in ("path","size","sha256","backup_path")}
         command=["/usr/bin/sudo","-n","/usr/bin/python3","-I","/opt/pi-nas-drop/drive_helper.py","delete",device]
         process=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-        authorized=False;deleted=False;pending=b""
+        authorized=False;deleted=False;missing=False;pending=b""
         def before_authorization():
             if not authorized: check()
         try:
@@ -147,6 +154,7 @@ class Hardware:
                 pending+=chunk
                 while b"\n" in pending:
                     line,pending=pending.split(b"\n",1);response=json.loads(line)
+                    if deleted or missing: raise ValueError("Invalid drive deletion response")
                     if set(response)=={"bytes"} and type(response["bytes"]) is int and response["bytes"]>=0:
                         progress(response["bytes"])
                     elif response=={"ready":True} and not authorized:
@@ -156,9 +164,12 @@ class Hardware:
                         authorized=True;process.stdin.close()
                     elif response=={"deleted":True} and authorized and not deleted:
                         deleted=True
+                    elif response=={"missing":True} and not authorized:
+                        missing=True
                     else: raise ValueError("Invalid drive deletion response")
                 if len(pending)>65536: raise ValueError("Invalid drive deletion response")
-            if pending or not deleted: raise RuntimeError("Deletion was not acknowledged; inspect the source before retrying")
+            if pending or not (deleted or missing): raise RuntimeError("Deletion was not acknowledged; inspect the source before retrying")
+            if missing: raise DriveItemMissing(entry['path'])
         finally:
             process.stdin.close()
             if process.poll() is None and not authorized:

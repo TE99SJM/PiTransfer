@@ -122,7 +122,7 @@ def start(engine, token, confirmation):
 
 
 def run(engine,job,request):
-    from core import READ, Cancelled, directory, parts
+    from core import READ, Cancelled, DriveItemMissing, directory, parts
     cleanup=job['cleanup']
     def progress(amount):
         with engine.lock: cleanup['phase_bytes']+=amount
@@ -171,29 +171,28 @@ def run(engine,job,request):
                             engine.check()
                             if original_present:
                                 verified()
-                        if source:
-                            try:
+                        try:
+                            if source:
                                 source.delete_verified(entry['path'],entry,verify_backup,engine.check,progress)
-                            except CameraItemMissing as exc:
-                                if exc.path != entry['path']:
-                                    raise
-                                # No delete was issued. Recheck the saved backup,
-                                # then account for absence separately from matching
-                                # originals and acknowledged deletions. Never add a
-                                # deletion receipt: a later retry must recheck it.
-                                verify_backup(original_present=False)
-                                with engine.lock:
-                                    cleanup['missing_files']+=1
-                                    cleanup['missing_bytes']+=entry['size']
-                                    cleanup['total_bytes']-=entry['size']
-                                    if len(cleanup['missing_paths'])<50:
-                                        cleanup['missing_paths']=cleanup['missing_paths']+[entry['path']]
-                                    engine.checkpoint(job)
-                                continue
-                        else:
-                            # The root helper validates and hashes both files itself,
-                            # then briefly remounts only this managed source for unlink.
-                            engine.hardware.delete_verified(request['device'],entry,engine.check,progress,verified=verified)
+                            else:
+                                # The root helper validates and hashes both files itself,
+                                # then briefly remounts only this managed source for unlink.
+                                engine.hardware.delete_verified(request['device'],entry,engine.check,progress,verified=verified)
+                        except (CameraItemMissing,DriveItemMissing) as exc:
+                            if exc.path != entry['path']:
+                                raise
+                            # No delete was issued in this attempt. Recheck the
+                            # saved backup and count absence separately. Never add
+                            # a deletion receipt: a later retry must recheck it.
+                            verify_backup(original_present=False)
+                            with engine.lock:
+                                cleanup['missing_files']+=1
+                                cleanup['missing_bytes']+=entry['size']
+                                cleanup['total_bytes']-=entry['size']
+                                if len(cleanup['missing_paths'])<50:
+                                    cleanup['missing_paths']=cleanup['missing_paths']+[entry['path']]
+                                engine.checkpoint(job)
+                            continue
                     record={k:entry[k] for k in ('path','size','sha256')}
                     record.update(status='deleted',at=time.time(),device=request['device'])
                     engine.write_record(audit,record)

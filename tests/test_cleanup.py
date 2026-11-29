@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from camera import Cameras, CameraItemMissing
-from core import Transfers, Cancelled, Hardware
+from core import Transfers, Cancelled, DriveItemMissing, Hardware
 import drive_helper as helper
 from tests.test_cameras import DEVICE, FakeCamera
 from tests.test_transfer import FakeHardware
@@ -395,6 +395,30 @@ class DiskDeleteTest(unittest.TestCase):
         self.assertEqual((self.nas/'copy').read_bytes(),b'verified')
         self.assertIn('remount,rw,nosuid,nodev,noexec',self.commands[0]);self.assertIn('remount,ro,nosuid,nodev,noexec',self.commands[-1])
 
+    def refuse_open_removed_inode(self,args):
+        self.commands.append(args)
+        if 'remount,ro,nosuid,nodev,noexec' in args:
+            # Model Linux's EBUSY for an unlinked inode still held open. The
+            # files/descriptors/unlink are real; only the mount command is fake.
+            for fd in Path('/proc/self/fd').iterdir():
+                try:
+                    if os.readlink(fd).startswith(str(self.src)) and os.stat(fd).st_nlink==0:
+                        raise RuntimeError('mount point is busy: unlinked file is open')
+                except FileNotFoundError: pass
+
+    def test_deleted_original_is_closed_before_readonly_remount(self):
+        self.assertEqual(self.delete(command=self.refuse_open_removed_inode),{'deleted':True})
+        self.assertFalse((self.src/'clip').exists())
+        self.assertEqual((self.nas/'copy').read_bytes(),b'verified')
+        self.assertEqual(len(self.commands),2)
+
+    def test_fsync_failure_still_closes_original_before_readonly_remount(self):
+        with patch.object(helper.os,'fsync',side_effect=OSError('fsync failed')):
+            with self.assertRaisesRegex(OSError,'fsync failed'):
+                self.delete(command=self.refuse_open_removed_inode)
+        self.assertFalse((self.src/'clip').exists())
+        self.assertEqual(len(self.commands),2)
+
     def test_mismatch_missing_symlink_hardlink_and_traversal_never_remount(self):
         for target in (self.src/'clip',self.nas/'copy'):
             target.write_bytes(b'changed!')
@@ -434,3 +458,74 @@ class DiskDeleteTest(unittest.TestCase):
             (self.nas/'copy').unlink();(self.nas/'copy').write_bytes(b'replaced');return {'delete':True}
         with self.assertRaises(RuntimeError):self.delete(confirm=confirm)
         self.assertTrue((self.src/'clip').exists());self.assertEqual(self.commands,[])
+
+    def test_absent_final_file_is_reported_without_authorization_or_remount(self):
+        (self.src/'clip').unlink()
+        with patch.object(helper.os.path,'ismount',return_value=True), patch.object(helper,'fresh_hash') as hashed:
+            self.assertEqual(self.delete(confirm=lambda:self.fail('Absent original cannot authorize a delete')),{'missing':True})
+        hashed.assert_not_called();self.assertEqual(self.commands,[])
+
+    def test_missing_parent_or_unavailable_mount_is_not_reported_as_absent(self):
+        with self.assertRaises(FileNotFoundError):self.delete(dict(self.record,path='absent/clip'))
+        (self.src/'clip').unlink()
+        with patch.object(helper.os.path,'ismount',return_value=False):
+            with self.assertRaisesRegex(RuntimeError,'mount changed'):self.delete()
+        self.assertEqual(self.commands,[])
+
+    def test_missing_file_rechecks_mount_identity_and_pinned_root(self):
+        (self.src/'clip').unlink()
+        for replace in (False,True):
+            calls=[]
+            def validate(*args):
+                calls.append(args)
+                if len(calls)==2:
+                    if not replace:raise RuntimeError('Block device identity changed')
+                    self.src.rename(self.root/'detached');self.src.mkdir()
+            with patch.object(helper,'validate_mount',side_effect=validate), \
+                    patch.object(helper,'nas_root',side_effect=lambda c:os.open(self.nas,helper.DIRECTORY)), \
+                    patch.object(helper.os.path,'ismount',return_value=True):
+                with self.assertRaises(RuntimeError):
+                    helper.delete_file({},self.src,self.record,config_path=str(self.config),check=lambda:None)
+            self.assertEqual(len(calls),2)
+
+    def test_unreadable_final_file_and_replaced_original_never_delete(self):
+        real_open=os.open
+        def unreadable(path,*args,**kwargs):
+            if path=='clip':raise PermissionError('denied')
+            return real_open(path,*args,**kwargs)
+        with patch.object(helper.os,'open',side_effect=unreadable):
+            with self.assertRaises(PermissionError):self.delete()
+        self.assertEqual(self.commands,[])
+        def command(args):
+            self.commands.append(args)
+            if 'remount,rw,nosuid,nodev,noexec' in args:
+                (self.src/'clip').unlink();(self.src/'clip').write_bytes(b'replaced')
+        with self.assertRaisesRegex(RuntimeError,'Original changed'):
+            self.delete(command=command)
+        self.assertEqual((self.src/'clip').read_bytes(),b'replaced')
+        self.assertIn('remount,ro,nosuid,nodev,noexec',self.commands[-1])
+
+
+class DiskMissingProtocolTest(unittest.TestCase):
+    def response(self,lines,exit_code=0):
+        import subprocess
+        real_popen=subprocess.Popen
+        script='import sys\nsys.stdin.readline()\n'+''.join('print('+repr(json.dumps(line))+',flush=True)\n' for line in lines)
+        script+='sys.exit('+str(exit_code)+')\n'
+        hw=Hardware({})
+        with patch('core.subprocess.Popen',side_effect=lambda *a,**kw:real_popen([sys.executable,'-u','-c',script],**kw)):
+            hw.delete_verified('8:1:0123456789abcdef',dict(path='clip',backup_path='saved',size=4,sha256='a'*64),
+                               lambda:None,lambda n:None,verified=lambda:self.fail('Missing file is not source-verified'))
+
+    def test_only_successful_helper_absence_is_typed(self):
+        with self.assertRaises(DriveItemMissing) as caught:self.response([{'missing':True}])
+        self.assertEqual(caught.exception.path,'clip')
+        with self.assertRaises(RuntimeError) as caught:self.response([{'missing':True}],1)
+        self.assertNotIsInstance(caught.exception,DriveItemMissing)
+
+    def test_incomplete_duplicate_or_contradictory_messages_are_not_absence(self):
+        for lines in ([],[{'missing':True},{'missing':True}],[{'missing':True},{'deleted':True}],
+                      [{'missing':True},{'bytes':4}],[{'missing':'yes'}]):
+            with self.subTest(lines=lines):
+                with self.assertRaises((ValueError,RuntimeError)) as caught:self.response(lines)
+                self.assertNotIsInstance(caught.exception,DriveItemMissing)

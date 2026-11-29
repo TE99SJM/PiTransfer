@@ -200,9 +200,20 @@ def delete_file(device,target,request,config_path='/etc/pi-nas-drop/config.json'
             nas=nas_root(config);stack.callback(os.close,nas)
             source_parent=stack.enter_context(parent_directory(src,names))
             backup_parent=stack.enter_context(parent_directory(nas,backup))
-            source=os.open(names[-1],READ,dir_fd=source_parent);stack.callback(os.close,source)
+            try:
+                source_fd=os.open(names[-1],READ,dir_fd=source_parent)
+            except FileNotFoundError:
+                # Only an absent final component in an accessible parent qualifies.
+                # A detached/replaced mount must never be mistaken for absence.
+                validate_mount(device,target)
+                mounted=os.stat(target);pinned=os.fstat(src)
+                if not os.path.ismount(target) or (mounted.st_dev,mounted.st_ino)!=(pinned.st_dev,pinned.st_ino):
+                    raise RuntimeError('Source mount changed; absence could not be confirmed')
+                check()
+                return {'missing':True}
+            source=stack.enter_context(os.fdopen(source_fd,'rb'))
             dest=os.open(backup[-1],READ,dir_fd=backup_parent);stack.callback(os.close,dest)
-            source_hash,before=fresh_hash(source,check,emit)
+            source_hash,before=fresh_hash(source.fileno(),check,emit)
             if source_hash!=expected: raise RuntimeError('Original changed; it was kept')
             backup_hash,saved=fresh_hash(dest,check,emit)
             if backup_hash!=expected: raise RuntimeError('NAS checksum changed; original was kept')
@@ -220,9 +231,14 @@ def delete_file(device,target,request,config_path='/etc/pi-nas-drop/config.json'
                 os.fsync(source_parent)
             finally:
                 # Do not leave a source writable after an error or cancellation.
-                command(['/usr/bin/mount','-o','remount,ro,nosuid,nodev,noexec','--',str(target)])
-                validate_mount(device,target)
-                rw_attempted=False
+                # An unlinked-but-open original makes Linux refuse remount RO.
+                # File-object close is idempotent when ExitStack later unwinds.
+                try:
+                    source.close()
+                finally:
+                    command(['/usr/bin/mount','-o','remount,ro,nosuid,nodev,noexec','--',str(target)])
+                    validate_mount(device,target)
+                    rw_attempted=False
     finally:
         if rw_attempted:
             # All handles are now closed. Fail closed if restoring RO failed.
