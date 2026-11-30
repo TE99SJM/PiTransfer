@@ -366,6 +366,7 @@ class Transfers:
                     job["device"] = device
                     source = next((d for d in self.device_cache if d['id'] == device), None)
                     job['device_history_key'] = source.get('history_key') if source else None
+                    job['connection_id'] = source.get('connection_id') if source else None
                 self.cancel_event.clear()
                 self.active_job = job
                 self.save()
@@ -397,6 +398,9 @@ class Transfers:
             with self.lock:
                 if excluded:
                     found += [d for d in self.device_cache if d["id"] == active_device and not any(f["id"] == d["id"] for f in found)]
+                previous_connections = {d["id"]: d.get("connection_id") for d in self.device_cache}
+                found = [dict(d, connection_id=previous_connections.get(d["id"]) or uuid.uuid4().hex)
+                         for d in found]
                 self.device_cache = found
                 self.device_cache_time = time.monotonic()
                 # Enrich old records only when the exact connection ID matches.
@@ -573,6 +577,7 @@ class Transfers:
                            device_label=source["label"] if source else ("USB camera" if str(device).startswith("camera:") else "USB drive"),
                            device_node=source.get("node", "") if source else "",
                            device_history_key=source.get("history_key") if source else None,
+                           connection_id=source.get("connection_id") if source else None,
                            needs_count=enqueue and estimate is None)
                 if estimate:
                     job.update(total_bytes=estimate["bytes"], total_files=estimate["files"],

@@ -101,6 +101,8 @@ def start(engine, token, confirmation):
             job=choose(engine,request['job_id'])
             engine.cancel_event.clear()
             job['cleanup_previous_state']=job['state']
+            source=next((d for d in engine.device_cache if d['id']==request['device']), None)
+            job['connection_id']=source.get('connection_id') if source else None
             job.update(state='deleting',cleanup={'state':'checking','device':request['device'],'files':0,'total_files':request['count'],
                                                 'bytes':0,'phase_bytes':0,'total_bytes':2*request['bytes'],'verified_files':0,
                                                 'missing_files':0,'missing_bytes':0,'missing_paths':[],

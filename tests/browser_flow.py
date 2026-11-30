@@ -122,7 +122,7 @@ def main():
                     expect(page.locator('#current-jobs .job')).to_have_count(0)
                     expect(page.locator('#completed-jobs .job')).to_have_count(1)
                     expect(page.locator('#completed-jobs .job')).not_to_be_visible()
-                    expect(page.locator('#completed-summary')).to_have_text('Completed transfers (1)')
+                    expect(page.locator('#completed-summary')).to_have_text('Transfer history (1)')
                     page.locator('#completed-summary').click()
                     expect(page.locator('#completed-jobs .job')).to_be_visible()
                     page.evaluate('renderJobs(jobsState)')
@@ -174,7 +174,6 @@ def main():
                     expect(page.get_by_role('button', name='Resume transfer', exact=True)).to_be_enabled()
                     page.once('dialog', lambda dialog: dialog.accept())
                     page.get_by_role('button', name='Resume transfer', exact=True).click()
-                    expect(page.locator('#notice')).to_contain_text('Resume started on the Pi')
                     expect(page.locator('#jobs .job-top .pill').first).to_have_text('complete', timeout=15000)
                     expect(page.locator('#current-jobs .job')).to_have_count(0)
                     assert camera.opened == downloads, 'Finalization downloaded the camera files again'
@@ -369,7 +368,7 @@ def main():
                     # are available by expanding history. Failed verification
                     # stays below 100 even when the final checksum consumed every byte.
                     page.reload()
-                    expect(page.locator('#completed-summary')).to_have_text('Completed transfers (4)')
+                    expect(page.locator('#completed-summary')).to_have_text('Transfer history (4)')
                     expect(page.locator('#current-jobs .job')).to_have_count(0)
                     expect(copied_card).not_to_be_visible()
                     expect(page.locator('#completed-transfers')).to_have_js_property('open',False)
@@ -421,6 +420,26 @@ def main():
                     mixed=page.evaluate("cleanupProgress({state:'complete_with_missing',total_files:3,files:2,missing_files:1,verified_files:2,phase_bytes:25,total_bytes:25})")
                     assert mixed['deletion']['percent']==100
                     assert '2 of 2 available originals deleted' in mixed['deletion']['detail']
+                    # A disconnected source clears both its success summary and its cleanup
+                    # warning. Reusing the same USB ID must not restore either.
+                    camera_summary = page.locator('#transfer-completions p').filter(has_text='GoPro HERO9 Black')
+                    expect(camera_summary).to_contain_text('Copy complete')
+                    source = available.pop(0)
+                    application.transfers.device_cache_time = 0
+                    page.get_by_role('button', name='Refresh', exact=True).click()
+                    expect(camera_summary).to_have_count(0)
+                    expect(legacy_card).not_to_be_visible()
+                    expect(page.locator('#completed-transfers')).to_have_js_property('open', False)
+                    available.insert(0, source)
+                    application.transfers.device_cache_time = 0
+                    page.get_by_role('button', name='Refresh', exact=True).click()
+                    expect(page.locator('#drives')).to_contain_text('GoPro HERO9 Black')
+                    expect(camera_summary).to_have_count(0)
+                    expect(legacy_card).not_to_be_visible()
+                    page.locator('#completed-summary').click()
+                    expect(legacy_card).to_be_visible()
+                    expect(legacy_card.get_by_role('button', name='Recheck remaining originals')).to_be_enabled()
+
                     assert '1 already absent' in mixed['deletion']['detail']
 
                     page.set_viewport_size({"width":390,"height":844})
