@@ -9,7 +9,8 @@ const activeStates = new Set(['queued', 'starting', 'counting', 'copying', 'veri
 const importTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const sizeStates = new Set(['queued', 'counting']);
 function node(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
-function notice(message) { $('notice').textContent = message; $('notice').hidden = !message; }
+let noticeJob = null;
+function notice(message, jobId=null) { noticeJob = jobId; $('notice').textContent = message; $('notice').hidden = !message; }
 function bytes(n) { if (!Number.isFinite(n)) return ''; const units = ['B','KiB','MiB','GiB','TiB']; let i = 0; while (n >= 1024 && i < 4) { n /= 1024; i++; } return `${n.toFixed(i ? 1 : 0)} ${units[i]}`; }
 function loginView() { csrf = ''; $('login').hidden = false; $('dashboard').hidden = true; $('logout').hidden = true; }
 function appView() { $('login').hidden = true; $('dashboard').hidden = false; $('logout').hidden = false; }
@@ -268,17 +269,38 @@ function completedSuccessfully(j) {
 function renderJobs(jobs) {
   for(const j of jobs) if(j.state==='deleting' || j.cleanup?.state==='complete') cleanupFeedback.delete(j.id);
   const expandedMissing=new Set([...$('jobs').querySelectorAll('.cleanup-missing[open]')].map(panel=>panel.closest('.job').dataset.jobId));
+  if (noticeJob && !jobs.some(j => j.id === noticeJob && activeStates.has(j.state))) notice('');
   jobsState=jobs;
   busy=jobs.some(j=>activeStates.has(j.state));
-  const groups=groupTransfers(jobs), completed=jobs.filter(completedSuccessfully).length;
-  for(const [id,successful] of [['current-jobs',false],['completed-jobs',true]]) {
-    const container=$(id);container.replaceChildren();
-    const visible=groups.map(group=>({...group,jobs:group.jobs.filter(j=>completedSuccessfully(j)===successful)})).filter(group=>group.jobs.length);
-    renderJobGroups(visible,container,expandedMissing);
+  const connections = new Map(devices.map(d => [d.connection_id, d]));
+  const current = [], history = [], completed = new Map();
+  for (const job of jobs) {
+    const source = job.connection_id && connections.get(job.connection_id);
+    const success = completedSuccessfully(job);
+    if (activeStates.has(job.state) || (source && !success)) {
+      current.push(job);
+    } else {
+      history.push(job);
+      if (source && !completed.has(source)) completed.set(source, job);
+    }
   }
-  if(completed===jobs.length) $('current-jobs').append(node('p','No active transfers or actions needing attention.','empty'));
-  $('completed-transfers').hidden=!completed;
-  $('completed-summary').textContent=`Completed transfers (${completed})`;
+  for (const [id, list] of [['current-jobs', current], ['completed-jobs', history]]) {
+    const container = $(id);
+    container.replaceChildren();
+    renderJobGroups(groupTransfers(list), container, expandedMissing);
+  }
+  const summaries = [...completed].map(([source, job]) => {
+    const cleanup = job.cleanup ? ' · originals deleted' : '';
+    return node('p', `${source.label} · Copy complete · ${job.files} files verified${cleanup}`, 'transfer-complete');
+  });
+  const completionList = $('transfer-completions');
+  if (completionList.textContent !== summaries.map(summary => summary.textContent).join('')) {
+    completionList.replaceChildren(...summaries);
+  }
+  if (!current.length && !summaries.length) $('current-jobs').append(node('p','No active transfers.','empty'));
+  if (!history.length) $('completed-transfers').open = false;
+  $('completed-transfers').hidden = !history.length;
+  $('completed-summary').textContent = `Transfer history (${history.length})`;
   controls();
 }
 function renderJobGroups(groups,container,expandedMissing) {
@@ -322,8 +344,8 @@ async function queueDevice(d) {
   preparing=true;controls();
   try {
     if(!confirm(`Queue all accessible files from ${d.label} into camera_date folders inside ${destinationName()}?\nThe Pi copies one device at a time. Size is checked when this transfer starts. Keep the device connected. Originals stay unchanged.`)) return;
-    await api('queue',{device:d.id,destination_folder:nasFolder,import_timezone:importTimezone});
-    notice(`${d.label} added to the transfer queue. You can close this window.`);
+    const queued = await api('queue',{device:d.id,destination_folder:nasFolder,import_timezone:importTimezone});
+    notice(`${d.label} added to the transfer queue. You can close this window.`, queued.id);
     await refresh();
   } finally {preparing=false;controls();}
 }
@@ -336,7 +358,7 @@ async function resumeTransfer(job) {
     const message=job.resume_needs_source?`Resume using ${name}? Make sure this is the original camera/card. Saved files are checked against the source and NAS before reuse. Any unfinished file restarts from its beginning.`:'Recheck the saved NAS files and finish this transfer? No files will be downloaded from the camera or drive again.';
     if(!confirm(message+'\nThe existing transfer folder will be reused.')) return;
     await api('resume',{id:job.id,device:source});
-    notice('Resume started on the Pi. You can close this window and check progress later.');
+    notice('Resume started on the Pi. You can close this window and check progress later.', job.id);
     await refresh();
   } finally {preparing=false;controls();}
 }
@@ -345,7 +367,7 @@ async function organizeTransfer(job) {
   try {
     if(!confirm(`Move this completed import into camera_date folders inside ${destinationName(job.destination_folder||'')}?\nEach NAS file is checked before moving. Existing filenames are protected. Recording dates use ${importTimezone}; missing dates fall back to the file timestamp or Unknown-date.`)) return;
     await api('organize',{id:job.id,import_timezone:importTimezone});
-    notice('Organizing on the Pi. You can close this window.');await refresh();
+    notice('Organizing on the Pi. You can close this window.', job.id);await refresh();
   } finally {preparing=false;controls();}
 }
 async function deleteOriginals(job) {
@@ -368,13 +390,17 @@ async function deleteOriginals(job) {
     // Clear names which can now become stale. A new selection lists the device afresh.
     if(device===source) resetBrowser();
     $('jobs').querySelector(`[data-job-id="${job.id}"] .cleanup-section`)?.scrollIntoView({block:'nearest'});
-    notice('Verification and deletion started. Follow the two progress bars in this transfer.');await refresh();
+    notice('Verification and deletion started. Follow the two progress bars in this transfer.', job.id);await refresh();
   } catch(error) {
     feedback(error.message);throw error;
   } finally {preparing=false;controls();}
 }
 async function refresh() {
-  const s=await api('status');devices=s.devices;nasReady=s.nas.ready;
+  const s=await api('status');
+  if (devices.some(previous => !s.devices.some(current => current.connection_id === previous.connection_id))) {
+    $('completed-transfers').open = false;
+  }
+  devices=s.devices;nasReady=s.nas.ready;
   if(nasReady) {
     nasShare=s.nas.share || s.nas.destination.replace(/\/Pi-Imports$/,'');
     if(!nasFolder || nasFree===null) nasFree=s.nas.free;
@@ -408,7 +434,7 @@ async function transfer(paths) {
     selected.clear();invalidateSize();
     for(const input of $('files').querySelectorAll('input')) input.checked=false;
     notice(started.state==='queued'?'Transfer is waiting for the device refresh and will start automatically. You can close this window.':
-      'Transfer started on the Pi. You can close this window and check progress later.');
+      'Transfer started on the Pi. You can close this window and check progress later.', started.id);
     await refresh();
   } finally {preparing=false;controls();}
 }
